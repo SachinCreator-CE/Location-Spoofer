@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fake Location</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="icons/icon32.png" alt="" width="20" height="20" />
+        <h1>Fake Location</h1>
+      </div>
+      <span id="pill" class="pill">Off</span>
+    </header>
+
+    <p id="status" class="status" aria-live="polite">Loading…</p>
+
+    <div class="mode">
+      <span class="label" id="mode-label">Apply to</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="mode-label">
+        <button type="button" role="radio" data-mode="all" aria-checked="true">All tabs</button>
+        <button type="button" role="radio" data-mode="tab" aria-checked="false">This tab</button>
+      </div>
+    </div>
+
+    <div id="places" class="places" role="group" aria-label="Places"></div>
+
+    <div class="box">
+      <div class="row">
+        <label for="accuracy" class="k">Accuracy</label>
+        <span><input id="accuracy" type="number" min="1" max="100000" step="1" inputmode="numeric" /> m</span>
+      </div>
+      <div class="row"><span class="k">Time zone</span><span id="env-tz"></span></div>
+      <div class="row"><span class="k">Language</span><span id="env-lang"></span></div>
+      <p id="env-hint" class="hint" hidden></p>
+      <button id="open-languages" type="button" class="link" hidden>Open language settings</button>
+    </div>
+
+    <div class="actions">
+      <button id="off" type="button" class="secondary" hidden>Turn off</button>
+      <button id="reload" type="button" class="primary" hidden>Reload page</button>
+    </div>
+
+    <p id="others" class="others" hidden>
+      <span id="others-text"></span>
+      <button id="off-all" type="button" class="link">Turn off everywhere</button>
+    </p>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <details class="about">
+      <summary>How it works</summary>
+      <p>
+        Chrome hands the place to any site that asks for your location, the same way DevTools →
+        Sensors does. While it's on, Chrome shows a “started debugging this browser” bar; clicking
+        Cancel there turns it off. Sites that go by your IP address still see your real area.
+      </p>
+    </details>
+
+    <script src="places.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
