@@ -1,4 +1,9 @@
-// Fake Location – popup. PLACES and DEFAULTS come from places.js.
+// Fake Location – popup. Shows the state the service worker reports and sends it
+// the user's choices. The worker does all the work (see background.js).
+
+import { PLACES, findPlace } from '../places.js';
+import { ACCURACY_ERROR, parseAccuracy } from '../lib/settings.js';
+import { checkEnvironment } from '../lib/environment.js';
 
 const els = {
   pill: document.getElementById('pill'),
@@ -18,15 +23,11 @@ const els = {
   modeButtons: [...document.querySelectorAll('[data-mode]')],
 };
 
-const ZONE_ALIASES = { 'Asia/Calcutta': 'Asia/Kolkata' };
-
-let tabId = null;
-let state = null;
+let tabId = null; // the tab the popup was opened on
+let state = null; // the worker's last reply
 let queue = Promise.resolve(); // requests run one after another, in click order
 
-function findPlace(id) {
-  return PLACES.find((p) => p.id === id) || null;
-}
+// ---------- small DOM helpers (text only, never HTML) ----------
 
 function bold(text) {
   const b = document.createElement('b');
@@ -41,10 +42,16 @@ function span(text, className) {
   return s;
 }
 
+function coords(place) {
+  return `${place.lat.toFixed(4)}, ${place.lng.toFixed(4)}`;
+}
+
 function showError(message) {
   els.error.textContent = message || '';
   els.error.hidden = !message;
 }
+
+// ---------- talking to the worker ----------
 
 async function send(message) {
   const reply = await chrome.runtime.sendMessage({ ...message, tabId });
@@ -71,9 +78,7 @@ function run(message) {
   return queue;
 }
 
-function coords(place) {
-  return `${place.lat.toFixed(4)}, ${place.lng.toFixed(4)}`;
-}
+// ---------- rendering ----------
 
 function buildList() {
   for (const place of PLACES) {
@@ -89,45 +94,36 @@ function buildList() {
   }
 }
 
-// Chrome lets only DevTools change time zone and locale, so show whether the
-// browser already matches what the place should have.
 function renderEnv(place) {
-  const wantTz = (place && place.timezoneId) || DEFAULTS.timezoneId;
-  const wantLang = (place && place.locale) || DEFAULTS.locale;
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const lang = navigator.language;
-  const tzOk = (ZONE_ALIASES[tz] || tz) === (ZONE_ALIASES[wantTz] || wantTz);
-  const langOk = lang.toLowerCase() === wantLang.toLowerCase();
+  const env = checkEnvironment(place, {
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    language: navigator.language,
+  });
 
-  els.envTz.replaceChildren(tzOk ? span(`${tz} ✓`, 'ok') : span(`${tz} (want ${wantTz})`, 'warn'));
-  els.envLang.replaceChildren(langOk ? span(`${lang} ✓`, 'ok') : span(`${lang} (want ${wantLang})`, 'warn'));
+  els.envTz.replaceChildren(
+    env.timeZoneOk ? span(`${env.timeZone} ✓`, 'ok') : span(`${env.timeZone} (want ${env.wantTimeZone})`, 'warn'),
+  );
+  els.envLang.replaceChildren(
+    env.languageOk ? span(`${env.language} ✓`, 'ok') : span(`${env.language} (want ${env.wantLanguage})`, 'warn'),
+  );
 
   const parts = [];
-  if (!tzOk) parts.push("set your computer's time zone to ", span(wantTz, 'code'));
-  if (!tzOk && !langOk) parts.push(' and ');
-  if (!langOk) parts.push('put ', span(wantLang, 'code'), ' first in Chrome’s languages');
+  if (!env.timeZoneOk) parts.push("set your computer's time zone to ", span(env.wantTimeZone, 'code'));
+  if (!env.timeZoneOk && !env.languageOk) parts.push(' and ');
+  if (!env.languageOk) parts.push('put ', span(env.wantLanguage, 'code'), ' first in Chrome’s languages');
   els.envHint.hidden = parts.length === 0;
   els.envHint.replaceChildren(...(parts.length ? ["Extensions can't change these. To match, ", ...parts, '.'] : []));
-  els.openLanguages.hidden = langOk;
+  els.openLanguages.hidden = env.languageOk;
 }
 
-function render() {
-  const s = state;
-  const place = findPlace(s.placeId);
-  const allTabs = s.mode === 'all';
-
-  for (const b of els.modeButtons) b.setAttribute('aria-checked', String(b.dataset.mode === s.mode));
-  for (const b of els.places.querySelectorAll('.place')) {
-    b.setAttribute('aria-pressed', String(b.dataset.id === s.placeId));
-  }
-
+function renderStatus(place, allTabs) {
   els.pill.className = 'pill';
   if (!place) {
     els.pill.textContent = 'Off';
     els.status.textContent = allTabs
       ? 'Websites see your real location. Pick a place to use it in every tab.'
       : 'This tab uses your real location. Pick a place to use it here.';
-  } else if (s.status === 'active') {
+  } else if (state.status === 'active') {
     els.pill.textContent = 'On';
     els.pill.classList.add('on');
     els.status.replaceChildren(
@@ -147,18 +143,31 @@ function render() {
         : ' is set for this tab. It starts when you open a website here.',
     );
   }
+}
 
-  if (document.activeElement !== els.accuracy) els.accuracy.value = s.accuracy;
-  renderEnv(place || findPlace(s.globalPlaceId));
+function render() {
+  const place = findPlace(state.placeId);
+  const allTabs = state.mode === 'all';
+
+  for (const b of els.modeButtons) b.setAttribute('aria-checked', String(b.dataset.mode === state.mode));
+  for (const b of els.places.querySelectorAll('.place')) {
+    b.setAttribute('aria-pressed', String(b.dataset.id === state.placeId));
+  }
+
+  renderStatus(place, allTabs);
+  if (document.activeElement !== els.accuracy) els.accuracy.value = state.accuracy;
+  renderEnv(place || findPlace(state.globalPlaceId));
 
   els.off.hidden = !place;
   els.off.textContent = allTabs ? 'Turn off' : 'Turn off here';
-  els.reload.hidden = !(place && s.status === 'active');
+  els.reload.hidden = !(place && state.status === 'active');
 
-  const others = allTabs ? 0 : s.otherTabs;
+  const others = allTabs ? 0 : state.otherTabs;
   els.others.hidden = others === 0;
   els.othersText.textContent = `On in ${others} other tab${others === 1 ? '' : 's'}.`;
 }
+
+// ---------- events ----------
 
 for (const button of els.modeButtons) {
   button.addEventListener('click', () => {
@@ -167,9 +176,9 @@ for (const button of els.modeButtons) {
 }
 
 els.accuracy.addEventListener('change', () => {
-  const value = Math.round(Number(els.accuracy.value));
-  if (!Number.isFinite(value) || value < 1 || value > 100000) {
-    showError('Accuracy must be between 1 and 100000 metres.');
+  const value = parseAccuracy(els.accuracy.value);
+  if (value === null) {
+    showError(ACCURACY_ERROR);
     if (state) els.accuracy.value = state.accuracy;
     return;
   }
@@ -177,9 +186,7 @@ els.accuracy.addEventListener('change', () => {
   run({ type: 'setAccuracy', value });
 });
 
-els.off.addEventListener('click', () =>
-  run({ type: 'turnOff', scope: state && state.mode === 'all' ? 'all' : 'tab' }),
-);
+els.off.addEventListener('click', () => run({ type: 'turnOff', scope: state && state.mode === 'all' ? 'all' : 'tab' }));
 els.offAll.addEventListener('click', () => run({ type: 'turnOff', scope: 'all' }));
 
 els.reload.addEventListener('click', async () => {
@@ -192,14 +199,14 @@ els.openLanguages.addEventListener('click', () => {
   chrome.tabs.create({ url: 'chrome://settings/languages' });
 });
 
-(async () => {
-  buildList();
-  renderEnv(null);
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    tabId = tab ? tab.id : null;
-  } catch {
-    tabId = null;
-  }
-  await run({ type: 'getState' });
-})();
+// ---------- start ----------
+
+buildList();
+renderEnv(null);
+try {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabId = tab ? tab.id : null;
+} catch {
+  tabId = null;
+}
+run({ type: 'getState' });
